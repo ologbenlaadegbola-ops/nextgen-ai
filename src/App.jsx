@@ -2,7 +2,7 @@ import { useState, useEffect } from "react";
 import { supabase } from "./supabase";
 import "./App.css";
 
-const API_BASE_URL = import.meta.env.DEV ? "http://localhost:3001" : "";
+const API_BASE_URL = "http://localhost:3001";
 
 function BusinessModel3D({ businessName, businessProduct }) {
   const [angle, setAngle] = useState(-25);
@@ -29,6 +29,71 @@ function BusinessModel3D({ businessName, businessProduct }) {
     boxShadow:
       "inset 0 0 18px rgba(255,255,255,.12), 0 8px 22px rgba(0,0,0,.18)",
   });
+  async function loadSubscriptionConfig() {
+    try {
+      setSubscriptionConfig(null);
+      setSubscriptionMessage("");
+
+      const response = await fetch(`${API_BASE_URL}/api/subscription/config`);
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.error || "Could not load payment information.");
+      }
+
+      setSubscriptionConfig(data);
+    } catch (error) {
+      setSubscriptionMessage(error.message);
+    }
+  }
+
+  // SUBMIT BANK TRANSFER REQUEST
+  async function submitSubscriptionRequest() {
+    if (!session?.access_token) {
+      setSubscriptionMessage("Please sign in first.");
+      return;
+    }
+
+    if (!selectedPlan || !transferReference.trim()) {
+      setSubscriptionMessage(
+        "Select a plan and enter your transfer reference.",
+      );
+      return;
+    }
+
+    setSubscriptionLoading(true);
+    setSubscriptionMessage("");
+
+    try {
+      const response = await fetch(
+        `${API_BASE_URL}/api/subscription-requests`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${session.access_token}`,
+          },
+          body: JSON.stringify({
+            plan: selectedPlan,
+            transfer_reference: transferReference.trim(),
+          }),
+        },
+      );
+
+      const data = await response.json();
+
+      if (!response.ok) throw new Error(data.error);
+
+      setSubscriptionMessage(data.message);
+      setTransferReference("");
+      setSelectedPlan("");
+    } catch (error) {
+      setSubscriptionMessage(error.message);
+    } finally {
+      setSubscriptionLoading(false);
+    }
+  }
   return (
     <div className="bv-card" style={{ marginTop: 14 }}>
       <div
@@ -683,12 +748,117 @@ function App() {
   const [activeTool, setActiveTool] = useState("NextGen Chat");
   // NEXTGEN ACCOUNT SYSTEM
   const [session, setSession] = useState(null);
+  useEffect(() => {
+    if (session) {
+      console.log("SESSION CHECK:", {
+        hasAccessToken: !!session.access_token,
+        tokenType: session.access_token?.split(".").length,
+        userEmail: session.user?.email,
+      });
+    }
+  }, [session]);
   const [authMode, setAuthMode] = useState("login");
   const [authEmail, setAuthEmail] = useState("");
   const [authPassword, setAuthPassword] = useState("");
   const [authLoading, setAuthLoading] = useState(false);
   const [authError, setAuthError] = useState("");
   const [authMessage, setAuthMessage] = useState("");
+  async function submitSubscriptionRequestFixed() {
+    if (!session?.access_token) {
+      setSubscriptionMessage("Please sign in first.");
+      return;
+    }
+
+    if (!selectedPlan || !transferReference.trim()) {
+      setSubscriptionMessage(
+        "Select a plan and enter your transfer reference.",
+      );
+      return;
+    }
+
+    setSubscriptionLoading(true);
+    setSubscriptionMessage("");
+
+    try {
+      const response = await fetch(
+        `${API_BASE_URL}/api/subscription-requests`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${session.access_token}`,
+          },
+          body: JSON.stringify({
+            plan: selectedPlan,
+            transfer_reference: transferReference.trim(),
+          }),
+        },
+      );
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.error || "Payment request failed.");
+      }
+
+      setSubscriptionMessage(data.message);
+      setTransferReference("");
+      setSelectedPlan("");
+    } catch (error) {
+      setSubscriptionMessage(error.message);
+    } finally {
+      setSubscriptionLoading(false);
+    }
+  }
+
+  async function testSubscriptionRequest() {
+    if (!session?.access_token) {
+      setSubscriptionMessage("Please sign in first.");
+      return;
+    }
+
+    if (!selectedPlan) {
+      setSubscriptionMessage("Select a plan first.");
+      return;
+    }
+
+    setSubscriptionLoading(true);
+    setSubscriptionMessage("");
+
+    try {
+      const response = await fetch(
+        `${API_BASE_URL}/api/test-subscription-requests`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${session.access_token}`,
+          },
+          body: JSON.stringify({ plan: selectedPlan }),
+        },
+      );
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.error || "Test failed.");
+      }
+
+      setSubscriptionMessage(data.message);
+    } catch (error) {
+      setSubscriptionMessage(error.message);
+    } finally {
+      setSubscriptionLoading(false);
+    }
+  }
+
+  // SUBSCRIPTION STATE
+  const [subscriptionConfig, setSubscriptionConfig] = useState(null);
+  const [selectedPlan, setSelectedPlan] = useState("");
+  const [transferReference, setTransferReference] = useState("");
+  const [subscriptionMessage, setSubscriptionMessage] = useState("");
+  const [subscriptionLoading, setSubscriptionLoading] = useState(false);
+  const [paymentRequests, setPaymentRequests] = useState([]);
 
   const [message, setMessage] = useState("");
   const [messages, setMessages] = useState([]);
@@ -766,81 +936,40 @@ function App() {
     ["⌕", "NextGen Research", "Explore information"],
     ["▣", "NextGen Workspace", "Create and manage documents"],
     ["▰", "Business Studio", "AI tools for small businesses"],
+    ["♛", "Subscription", "View NEXTGEN AI plans"],
   ];
   // SUPABASE ACCOUNT CONNECTION
   useEffect(() => {
-    supabase.auth.getSession().then(({ data, error }) => {
+    let mounted = true;
+
+    async function loadSession() {
+      const { data, error } = await supabase.auth.getSession();
+
       if (error) {
-        setAuthError(error.message);
+        console.error("SESSION ERROR:", error.message);
         return;
       }
-      setSession(data.session);
+
+      if (mounted) {
+        setSession(data.session);
+      }
+    }
+
+    loadSession();
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((_event, newSession) => {
+      if (mounted) {
+        setSession(newSession);
+      }
     });
 
-    const { data: listener } = supabase.auth.onAuthStateChange(
-      (_event, newSession) => {
-        setSession(newSession);
-      },
-    );
-
-    return () => listener.subscription.unsubscribe();
+    return () => {
+      mounted = false;
+      subscription.unsubscribe();
+    };
   }, []);
-
-  async function handleAuth(e) {
-    e.preventDefault();
-
-    if (authLoading) return;
-
-    setAuthLoading(true);
-    setAuthError("");
-    setAuthMessage("");
-
-    try {
-      if (authMode === "signup") {
-        const { data, error } = await supabase.auth.signUp({
-          email: authEmail.trim(),
-          password: authPassword,
-        });
-
-        if (error) throw error;
-
-        if (!data.session) {
-          setAuthMessage(
-            "Account created! Check your email for a verification link.",
-          );
-        } else {
-          setAuthMessage("Your account has been created!");
-        }
-      } else {
-        const { error } = await supabase.auth.signInWithPassword({
-          email: authEmail.trim(),
-          password: authPassword,
-        });
-
-        if (error) throw error;
-
-        setAuthMessage("Welcome back!");
-      }
-    } catch (error) {
-      setAuthError(error.message);
-    } finally {
-      setAuthLoading(false);
-    }
-  }
-
-  async function handleLogout() {
-    setAuthError("");
-    setAuthMessage("");
-
-    const { error } = await supabase.auth.signOut();
-
-    if (error) {
-      setAuthError(error.message);
-    } else {
-      setSession(null);
-      setAuthMessage("You have signed out.");
-    }
-  }
   // SHARED AI CONNECTION
   async function askAI(prompt) {
     const response = await fetch(`${API_BASE_URL}/api/chat`, {
@@ -1346,6 +1475,21 @@ Use clear headings: 1. Business concept and vision. 2. Brand identity: name idea
     }
   }
 
+  async function handleLogout() {
+    setAuthError("");
+    setAuthMessage("");
+
+    const { error } = await supabase.auth.signOut();
+
+    if (error) {
+      setAuthError(error.message);
+    } else {
+      setSession(null);
+      setAuthMessage("You have signed out.");
+      setActiveTool("NextGen Chat");
+    }
+  }
+
   return (
     <div className="app">
       <aside className="sidebar">
@@ -1367,7 +1511,7 @@ Use clear headings: 1. Business concept and vision. 2. Brand identity: name idea
 
         <div className="sidebar-bottom">
           <p>YOUR FUTURE STARTS HERE.</p>
-          <small>© 2026 NEXTGEN TECHNOLOGIES</small>
+          <small>© 2027 NEXTGEN TECHNOLOGIES</small>
         </div>
       </aside>
 
@@ -1475,6 +1619,355 @@ Use clear headings: 1. Business concept and vision. 2. Brand identity: name idea
             )}
 
             {authMessage && <p className="chat-note">{authMessage}</p>}
+          </section>
+        )}
+        {/* SUBSCRIPTION PLANS */}
+        {activeTool === "Subscription" && (
+          <section className="subscription-page">
+            <style>{`
+              .subscription-page{width:100%;max-width:1180px;margin:0 auto;padding:34px 22px 48px;box-sizing:border-box;color:#eef2ff}
+              .subscription-hero{text-align:center;margin:0 auto 34px;max-width:720px}
+              .subscription-eyebrow{display:inline-flex;align-items:center;gap:8px;padding:8px 13px;border:1px solid rgba(167,139,250,.35);border-radius:999px;background:rgba(139,92,246,.12);color:#c4b5fd;font-size:11px;font-weight:800;letter-spacing:1.5px}
+              .subscription-hero h1{font-size:clamp(34px,5vw,54px);line-height:1.08;margin:18px 0 12px;letter-spacing:-1.8px;color:#f8fafc}
+              .subscription-hero h1 span{background:linear-gradient(90deg,#a78bfa,#67e8f9);-webkit-background-clip:text;background-clip:text;color:transparent}
+              .subscription-hero p{color:#aab5d0;font-size:15px;line-height:1.7;margin:0}
+              .subscription-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px;align-items:stretch}
+              .subscription-card{position:relative;display:flex;flex-direction:column;min-width:0;padding:27px 24px 24px;border:1px solid #293653;border-radius:22px;background:linear-gradient(155deg,rgba(27,39,67,.98),rgba(13,21,40,.98));box-shadow:0 18px 45px rgba(0,0,0,.2);overflow:hidden;transition:transform .2s ease,border-color .2s ease,box-shadow .2s ease}
+              .subscription-card:hover{transform:translateY(-5px);border-color:#6573a4;box-shadow:0 22px 48px rgba(0,0,0,.3)}
+              .subscription-card.pro{border:1px solid #9b87ff;background:linear-gradient(155deg,rgba(61,48,112,.72),rgba(16,24,48,.98) 62%);box-shadow:0 18px 50px rgba(104,80,220,.18)}
+              .subscription-card.pro:before{content:"";position:absolute;inset:0 0 auto;height:3px;background:linear-gradient(90deg,#a78bfa,#67e8f9)}
+              .subscription-popular{position:absolute;top:17px;right:17px;padding:6px 9px;border-radius:999px;background:#a78bfa;color:#17132e;font-size:9px;font-weight:900;letter-spacing:1px}
+              .subscription-plan-icon{width:44px;height:44px;display:grid;place-items:center;border-radius:14px;background:rgba(148,163,184,.13);font-size:21px;margin-bottom:19px}
+              .subscription-card.pro .subscription-plan-icon{background:rgba(167,139,250,.2)}
+              .subscription-card h2{font-size:23px;margin:0 0 8px;color:#f8fafc}
+              .subscription-description{min-height:48px;color:#aab5d0;font-size:13px;line-height:1.6;margin:0 0 20px}
+              .subscription-price{font-size:32px;font-weight:850;letter-spacing:-1px;color:#fff;margin:0 0 4px}
+              .subscription-price small{font-size:12px;font-weight:500;letter-spacing:0;color:#9aa8c6}
+              .subscription-divider{height:1px;background:rgba(148,163,184,.17);margin:21px 0}
+              .subscription-includes{font-size:11px;font-weight:800;letter-spacing:1.1px;color:#c4cce0;margin:0 0 14px}
+              .subscription-features{list-style:none;padding:0;margin:0 0 25px;display:grid;gap:13px;color:#d5dced;font-size:13px;line-height:1.4}
+              .subscription-features li{display:flex;align-items:flex-start;gap:10px}
+              .subscription-check{flex:0 0 18px;width:18px;height:18px;display:grid;place-items:center;border-radius:50%;background:rgba(52,211,153,.13);color:#6ee7b7;font-size:11px;font-weight:900}
+              .subscription-action{width:100%;margin-top:auto;padding:13px 16px;border:1px solid #425171;border-radius:12px;background:#202d49;color:#e8edff;font-size:13px;font-weight:800;cursor:not-allowed;opacity:.9}
+              .subscription-card.pro .subscription-action{border:0;background:linear-gradient(90deg,#8b5cf6,#6366f1);color:white}
+              .subscription-note{display:flex;align-items:flex-start;gap:11px;max-width:760px;margin:26px auto 0;padding:15px 17px;border:1px solid rgba(148,163,184,.17);border-radius:14px;background:rgba(15,23,42,.55);color:#9eabc7;font-size:12px;line-height:1.6}
+              .subscription-note span{font-size:17px}
+              @media(max-width:850px){.subscription-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.subscription-card.pro{order:-1}}
+              @media(max-width:570px){.subscription-page{padding:25px 14px 36px}.subscription-grid{grid-template-columns:1fr;gap:15px}.subscription-card{padding:23px 20px}.subscription-description{min-height:0}.subscription-hero{margin-bottom:25px}}
+            `}</style>
+            <div className="subscription-hero">
+              <span className="subscription-eyebrow">✦ NEXTGEN MEMBERSHIP</span>
+              <h1>
+                Choose your <span>next level.</span>
+              </h1>
+              <p>
+                Find the plan that fits the way you learn, create and get things
+                done. Start with the essentials and explore what is coming next.
+              </p>
+            </div>
+
+            <div className="subscription-grid">
+              <article className="subscription-card">
+                <div className="subscription-plan-icon">✧</div>
+                <h2>Free</h2>
+                <p className="subscription-description">
+                  Explore the NEXTGEN AI experience.
+                </p>
+                <p className="subscription-price">
+                  ₦0 <small>/ month</small>
+                </p>
+                <div className="subscription-divider" />
+                <p className="subscription-includes">WHAT'S INCLUDED</p>
+                <ul className="subscription-features">
+                  <li>
+                    <span className="subscription-check">✓</span>AI chat access
+                  </li>
+                  <li>
+                    <span className="subscription-check">✓</span>Basic study
+                    support
+                  </li>
+                  <li>
+                    <span className="subscription-check">✓</span>Available tools
+                  </li>
+                </ul>
+                <button className="subscription-action" disabled>
+                  ✓ Free plan
+                </button>
+              </article>
+
+              {[
+                {
+                  id: "pro",
+                  name: "Pro",
+                  icon: "✦",
+                  description:
+                    "More room for ambitious ideas and productivity.",
+                  features: [
+                    "Expanded AI usage",
+                    "More creative tools",
+                    "Enhanced productivity",
+                  ],
+                },
+                {
+                  id: "business",
+                  name: "Business",
+                  icon: "▥",
+                  description: "A workspace for teams and organisations.",
+                  features: [
+                    "Team-oriented tools",
+                    "Business productivity",
+                    "Shared workspace",
+                  ],
+                },
+              ].map((plan) => (
+                <article
+                  className={`subscription-card ${plan.id === "pro" ? "pro" : ""}`}
+                  key={plan.id}
+                >
+                  {plan.id === "pro" && (
+                    <span className="subscription-popular">POPULAR</span>
+                  )}
+
+                  <div className="subscription-plan-icon">{plan.icon}</div>
+                  <h2>{plan.name}</h2>
+                  <p className="subscription-description">{plan.description}</p>
+
+                  <p className="subscription-price">
+                    {subscriptionConfig?.prices?.[plan.id]
+                      ? `₦${subscriptionConfig.prices[plan.id].toLocaleString("en-NG")}`
+                      : "Price unavailable"}
+                    <small> / month</small>
+                  </p>
+
+                  <div className="subscription-divider" />
+                  <p className="subscription-includes">FEATURES</p>
+
+                  <ul className="subscription-features">
+                    {plan.features.map((feature) => (
+                      <li key={feature}>
+                        <span className="subscription-check">✓</span>
+                        {feature}
+                      </li>
+                    ))}
+                  </ul>
+
+                  <button
+                    className="subscription-action"
+                    type="button"
+                    style={{ cursor: "pointer" }}
+                    onClick={async () => {
+                      setSelectedPlan(plan.id);
+                      setSubscriptionMessage("");
+                      await loadSubscriptionConfig();
+                    }}
+                  >
+                    Choose {plan.name}
+                  </button>
+                </article>
+              ))}
+            </div>
+
+            {selectedPlan && (
+              <div className="subscription-note" style={{ display: "block" }}>
+                <h3>Bank Transfer — {selectedPlan.toUpperCase()}</h3>
+
+                {!subscriptionConfig ? (
+                  <p>Loading payment information...</p>
+                ) : (
+                  <>
+                    <p>
+                      <strong>Bank:</strong>{" "}
+                      {subscriptionConfig.bankName || "Not configured"}
+                    </p>
+                    <p>
+                      <strong>Account name:</strong>{" "}
+                      {subscriptionConfig.accountName || "Not configured"}
+                    </p>
+                    <p>
+                      <strong>Account number:</strong>{" "}
+                      {subscriptionConfig.accountNumber || "Not configured"}
+                    </p>
+
+                    <p>
+                      <strong>Amount:</strong> ₦
+                      {Number(
+                        subscriptionConfig.prices?.[selectedPlan] || 0,
+                      ).toLocaleString("en-NG")}
+                    </p>
+
+                    {!subscriptionConfig.bankName ||
+                    !subscriptionConfig.accountName ||
+                    !subscriptionConfig.accountNumber ||
+                    !subscriptionConfig.prices?.[selectedPlan] ? (
+                      <p>
+                        Payment instructions are not configured yet. Please
+                        check back later.
+                      </p>
+                    ) : (
+                      <>
+                        <p>
+                          After an authorised adult has configured the account
+                          details, follow the transfer instructions and enter
+                          your transfer reference below.
+                        </p>
+
+                        <input
+                          type="text"
+                          value={transferReference}
+                          onChange={(event) =>
+                            setTransferReference(event.target.value)
+                          }
+                          placeholder="Enter transfer reference"
+                          maxLength={120}
+                          style={{
+                            width: "100%",
+                            padding: "13px",
+                            margin: "12px 0",
+                            borderRadius: "10px",
+                            border: "1px solid #425171",
+                            background: "#101a30",
+                            color: "white",
+                            boxSizing: "border-box",
+                          }}
+                        />
+
+                        <button
+                          className="subscription-action"
+                          type="button"
+                          style={{ cursor: "pointer" }}
+                          disabled={subscriptionLoading}
+                          onClick={submitSubscriptionRequestFixed}
+                        >
+                          {subscriptionLoading
+                            ? "Submitting..."
+                            : "Submit payment reference"}
+                        </button>
+
+                        <button
+                          className="subscription-action"
+                          type="button"
+                          style={{ cursor: "pointer", marginTop: 10 }}
+                          disabled={subscriptionLoading}
+                          onClick={testSubscriptionRequest}
+                        >
+                          {subscriptionLoading
+                            ? "Testing..."
+                            : "TEST SUBSCRIPTION — NO PAYMENT"}
+                        </button>
+                      </>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
+
+            <div className="subscription-plans">
+              <div className="subscription-card">
+                <h2>Pro Plan</h2>
+                <h1>₦20,000/month</h1>
+
+                <button type="button" onClick={() => setSelectedPlan("pro")}>
+                  {selectedPlan === "pro" ? "Selected ✓" : "Choose Pro"}
+                </button>
+              </div>
+
+              <div className="subscription-card">
+                <h2>Business Plan</h2>
+                <h1>₦50,000/month</h1>
+
+                <button
+                  type="button"
+                  onClick={() => setSelectedPlan("business")}
+                >
+                  {selectedPlan === "business"
+                    ? "Selected ✓"
+                    : "Choose Business"}
+                </button>
+              </div>
+            </div>
+
+            {subscriptionMessage && (
+              <div className="subscription-note">{subscriptionMessage}</div>
+            )}
+
+            <div className="subscription-note">
+              <span>ⓘ</span>
+              <div>
+                <strong style={{ color: "#dce5f8" }}>
+                  Payment verification
+                </strong>
+                <br />
+                Bank transfers are reviewed manually. A subscription is
+                activated only after an authorised administrator verifies the
+                payment.
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTool("Admin Dashboard");
+                loadAdminRequests();
+              }}
+            >
+              Open Admin Dashboard
+            </button>
+          </section>
+        )}
+
+        {/* ADMIN DASHBOARD */}
+        {activeTool === "Admin Dashboard" && (
+          <section className="welcome">
+            <h1>Admin Dashboard</h1>
+
+            <p>
+              Review subscription payment requests. Verify each bank deposit
+              independently before approving.
+            </p>
+
+            <button type="button" onClick={loadAdminRequests}>
+              Refresh Requests
+            </button>
+
+            {paymentRequests.length === 0 ? (
+              <p>No pending payment requests.</p>
+            ) : (
+              paymentRequests.map((request) => (
+                <div className="message" key={request.id}>
+                  <p>
+                    <strong>Plan:</strong> {request.plan}
+                  </p>
+                  <p>
+                    <strong>User ID:</strong> {request.user_id}
+                  </p>
+                  <p>
+                    <strong>Transfer Reference:</strong>{" "}
+                    {request.transfer_reference}
+                  </p>
+                  <p>
+                    <strong>Date:</strong>{" "}
+                    {request.created_at
+                      ? new Date(request.created_at).toLocaleString()
+                      : "Not provided"}
+                  </p>
+
+                  <button
+                    type="button"
+                    onClick={() => handleAdminDecision(request.id, "approve")}
+                  >
+                    Approve after bank verification
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handleAdminDecision(request.id, "reject")}
+                  >
+                    Reject
+                  </button>
+                </div>
+              ))
+            )}
+
+            {subscriptionMessage && <p role="alert">{subscriptionMessage}</p>}
           </section>
         )}
         {/* CHAT */}
